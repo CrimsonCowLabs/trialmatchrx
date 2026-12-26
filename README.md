@@ -34,7 +34,7 @@ First time:
 
 1. Make the stack directory and its `.env` on the box. Only a person writes the secret; the deploy refuses without it and the model ids (use the ones in your local `.env`):
    ```bash
-   ssh -t aaron@ubuntu-macpro 'install -d -m 700 /srv/trialmatchrx && umask 077 && nano /srv/trialmatchrx/.env'
+   ssh -t aaron@ubuntu-macpro 'sudo install -d -m 700 -o aaron -g aaron /srv/trialmatchrx && umask 077 && nano /srv/trialmatchrx/.env'
    ```
    ```
    ANTHROPIC_API_KEY=<your key>

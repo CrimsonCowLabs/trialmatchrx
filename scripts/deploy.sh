@@ -126,7 +126,8 @@ box_current_tag() {
   [ -z "$image" ] || printf '%s\n' "${image##*:}"
 }
 
-# The stack directory is made here (mode 700); its .env never is, and
+# The stack directory is made here (mode 700) where the user can (under /srv on the macpro it is
+# made once with sudo: README.md); its .env never is, and
 # one anyone else on the box could read is refused rather than fixed behind the user's back.
 #
 # The bind address is checked too. Every-address binds are refused, since the macpro's LAN
