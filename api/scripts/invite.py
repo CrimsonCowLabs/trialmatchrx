@@ -4,7 +4,7 @@
 
 In prod, inside the API container (WORKDIR /app/api, no make):
 
-    ssh aaron@ccl-vps 'cd /app/trialmatchrx && docker compose -f compose.yaml exec -T api \\
+    ssh aaron@ubuntu-macpro 'cd /srv/trialmatchrx && docker compose -f compose.yaml exec -T api \\
         python -m scripts.invite someone@example.com'
 
 The link is `<base>/invite/<token>`; the base is APP_URL (settings `app_url`) unless

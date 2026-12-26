@@ -8,7 +8,7 @@
 # reaches for - git, ssh, docker, curl - is a stub on a PATH of our own. The ssh stub runs
 # what it is sent with `bash -s` right here, so the half of the deploy that runs on the box
 # is exercised exactly as shipped, against a temporary directory standing in for
-# /app/trialmatchrx.
+# /srv/trialmatchrx.
 #
 # The docker stub keeps state under $WORK/state - which images are local, which
 # "repository tag" pairs the registry holds, which tag is running - and logs every call to
@@ -17,7 +17,9 @@
 # state/lock-held exists.
 # FAKE_UP_FAILS names a tag whose `compose up --wait` fails; FAKE_UNREADY names a tag whose
 # /api/health answers `ok: false`; FAKE_UP_LOCKS makes the stack directory read-only once
-# compose up has succeeded.
+# compose up has succeeded. `ip -o addr show` lists the box's addresses: the macpro's tailnet
+# IP and loopback, or FAKE_ADDRESSES. Every buildx call also logs the DOCKER_HOST it ran
+# with to $WORK/build-calls.
 
 set -uo pipefail
 
@@ -68,6 +70,7 @@ S="$WORK/state"
 echo "\${TRIALMATCH_API_IMAGE:--} \$*" >> "$WORK/docker-calls"
 case "\$*" in
   "buildx build"*)
+    echo "\${DOCKER_HOST:-unset}" >> "$WORK/build-calls"
     for a in "\$@"; do [ "\${prev:-}" = -t ] && img="\$a"; prev="\$a"; done
     repo="\${img%:*}"; echo "\${repo##*/} \${img##*:}" >> "\$S/registry-tags" ;;
   "pull "*) echo "\$2" >> "\$S/local-images" ;;
@@ -130,6 +133,12 @@ esac
 exit 0
 STUB
 stub_bin "$BIN" free 'Mem:   3900   1200   800'
+cat > "$BIN/ip" <<'STUB'
+#!/bin/sh
+for a in ${FAKE_ADDRESSES:-127.0.0.1 100.71.141.80}; do
+  echo "2: eth0    inet $a/32 scope global eth0"
+done
+STUB
 stub_bin "$BIN" df 'Filesystem  Size  Used Avail Use% Mounted on'
 chmod +x "$BIN"/*
 
@@ -173,7 +182,8 @@ deploy() { # [NAME=value...] [--flag...]
     settings+=("$1"); shift
   done
   env PATH="$(sandbox_path "$BIN")" HOST=box REGISTRY="$R" STACK_DIR="$WORK/stack" \
-    REGISTRY_URL=http://127.0.0.1:5000 REGISTRY_LOCK="$WORK/gc.lock" ${settings[@]+"${settings[@]}"} bash "$SCRIPT" "$@" 2>&1
+    REGISTRY_URL=http://127.0.0.1:5001 REGISTRY_LOCK="$WORK/gc.lock" BUILD_DOCKER_HOST=ssh://builder \
+    ${settings[@]+"${settings[@]}"} bash "$SCRIPT" "$@" 2>&1
 }
 calls() { cat "$WORK/$1-calls" 2>/dev/null; }
 file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
@@ -248,8 +258,10 @@ fresh_box "$OLD"
 out="$(deploy)"
 assert_status "$?" 0 'exits 0'
 assert_contains "$(calls docker)" \
-  "buildx build --platform linux/amd64 --provenance=false --sbom=false -f $REPO_ROOT/api/Dockerfile -t $R/trialmatchrx-api:$T --push $REPO_ROOT" \
-  'builds the api for linux/amd64 and pushes it, tagged commit-time'
+  "buildx build --builder default --platform linux/amd64 --provenance=false --sbom=false -f $REPO_ROOT/api/Dockerfile -t $R/trialmatchrx-api:$T --push $REPO_ROOT" \
+  "builds the api for linux/amd64 with that Docker's own builder and pushes it, tagged commit-time"
+assert_equals "$(calls build | tr '\n' ' ')" 'ssh://builder ssh://builder ' 'both builds run on BUILD_DOCKER_HOST, not the Mac'
+assert_missing "$(calls docker | grep -v buildx)" 'ssh://builder' 'and nothing else is sent there'
 assert_contains "$(calls docker)" \
   "-f $REPO_ROOT/web/Dockerfile --build-arg NEXT_PUBLIC_API_URL= -t $R/trialmatchrx-web:$T --push" \
   'builds the web app with a relative API URL and pushes it under the same tag'
@@ -257,7 +269,7 @@ assert_contains "$(calls docker)" "pull $R/trialmatchrx-api:$T" 'the box pulls t
 assert_contains "$(calls docker)" "pull $R/trialmatchrx-web:$T" 'the box pulls the web app'
 assert_contains "$(calls docker)" "$R/trialmatchrx-api:$T compose -f compose.yaml up -d --no-build --wait --wait-timeout 150" \
   'compose brings up compose.yaml only, without building, and waits for healthy'
-assert_contains "$(calls curl)" 'http://127.0.0.1:8045/api/health' 'then asks /api/health'
+assert_contains "$(calls curl)" 'http://100.71.141.80:3046/api/health' 'then asks /api/health on the tailnet IP and port compose.yaml publishes'
 assert_contains "$out" '/api/health: {"ok":true' 'and shows what it said'
 env_now="$(cat "$WORK/stack/.env")"
 assert_contains "$env_now" "TRIALMATCH_API_IMAGE=$R/trialmatchrx-api:$T" '.env names the new api'
@@ -278,7 +290,53 @@ fresh_box "$OLD"
 echo 'TRIALMATCH_API_PORT=18045' >> "$WORK/stack/.env"
 out="$(deploy)"
 assert_status "$?" 0 'exits 0'
-assert_contains "$(calls curl)" 'http://127.0.0.1:18045/api/health' 'asks on 18045'
+assert_contains "$(calls curl)" 'http://100.71.141.80:18045/api/health' 'asks on 18045'
+
+section "ccl-vps's settings (loopback bind, 8045) still deploy, for a rollback until the move is done"
+
+fresh_box "$OLD"
+printf 'TRIALMATCH_BIND=127.0.0.1\nTRIALMATCH_API_PORT=8045\n' >> "$WORK/stack/.env"
+out="$(deploy FAKE_ADDRESSES='127.0.0.1 178.128.12.183')"
+assert_status "$?" 0 'exits 0'
+assert_contains "$out" 'publishing on 127.0.0.1' 'says where it publishes'
+assert_contains "$(calls curl)" 'http://127.0.0.1:8045/api/health' 'asks /api/health on loopback, as on ccl-vps'
+
+# --- the bind address -------------------------------------------------------
+
+section 'an every-address bind is refused before anything is built: the home LAN has no firewall'
+
+for every in 0.0.0.0 '::' '*' '[::]'; do
+  fresh_box "$OLD"
+  printf 'TRIALMATCH_BIND=%s\n' "$every" >> "$WORK/stack/.env"
+  out="$(deploy)"
+  assert_status "$?" 1 "TRIALMATCH_BIND=$every exits 1"
+  assert_contains "$out" 'never every address' '  and says why'
+  assert_missing "$(calls docker)" 'buildx' '  nothing was built'
+done
+
+section 'a bind address the box does not have is refused before anything is built'
+
+fresh_box "$OLD"
+out="$(deploy FAKE_ADDRESSES='127.0.0.1 178.128.12.183')"
+assert_status "$?" 1 "compose.yaml's default on a box without the macpro's tailnet IP exits 1"
+assert_contains "$out" 'the box has no address 100.71.141.80' 'names the address'
+assert_missing "$(calls docker)" 'buildx' 'nothing was built'
+fresh_box "$OLD"
+echo 'TRIALMATCH_BIND=192.168.1.50' >> "$WORK/stack/.env"
+out="$(deploy)"
+assert_status "$?" 1 'a TRIALMATCH_BIND the box lacks exits 1'
+assert_contains "$out" 'the box has no address 192.168.1.50' 'names it'
+
+section 'with nothing set, the deploy targets the macpro'
+
+out="$(env PATH="$(sandbox_path "$BIN")" bash "$SCRIPT" --dry-run 2>&1)"
+assert_status "$?" 0 'exits 0'
+assert_contains "$out" 'ubuntu-macpro.tailc2e228.ts.net:5000/trialmatchrx-api:' 'the api goes to the macpro registry'
+assert_contains "$out" 'on ssh://aaron@ubuntu-macpro' 'built on the macpro'
+assert_contains "$out" 'on aaron@ubuntu-macpro in /srv/trialmatchrx' 'run in /srv/trialmatchrx on the macpro'
+out="$(grep -E '^: "\$\{(REGISTRY_URL|REGISTRY_LOCK):=' "$SCRIPT")"
+assert_contains "$out" 'REGISTRY_URL:=http://127.0.0.1:5001' "the registry API is the macpro's loopback 5001"
+assert_contains "$out" 'REGISTRY_LOCK:=/srv/registry/.gc.lock' 'the prune lock is beside /srv/registry'
 
 section 'a tag that is already running is refused, not redeployed over itself'
 

@@ -1,5 +1,5 @@
-# Local stand-in for the ccl-vps routing (compose.override.yaml): `/api/*` to the API,
-# everything else to Next. Plain HTTP on :80; prod's TLS and basic_auth are not mirrored.
+# Local stand-in for the prod routing, ccl-edge's caddy/sites/tmrx.caddy (compose.override.yaml):
+# `/api/*` to the API, everything else to Next. Plain HTTP on :80; prod's TLS is not mirrored.
 {
 	auto_https off
 	admin off

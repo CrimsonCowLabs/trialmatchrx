@@ -1,11 +1,15 @@
 # Local only: a Caddy in front of the stack with the path split prod uses, so one URL
-# (http://localhost:8080) serves the UI and `/api/*` as on ccl-vps. Compose loads this file
-# on its own beside compose.yaml; the box runs `docker compose -f compose.yaml`, where its
-# own host-networked Caddy does the routing instead.
+# (http://localhost:8080) serves the UI and `/api/*` as ccl-edge does in prod. Compose loads
+# this file on its own beside compose.yaml; the box runs `docker compose -f compose.yaml`,
+# where ccl-edge's Caddy on vps does the routing instead, over the tailnet.
+#
+# It also puts the API and web ports back on this machine's 127.0.0.1:8045 and :3045 (what
+# `make dev` uses): compose.yaml publishes on the macpro's tailnet IP, which a laptop does not
+# have. `!override` replaces compose.yaml's list rather than adding to it (Compose 2.24.4+).
 
 services:
   proxy:
-    # Pinned to the version on ccl-vps.
+    # Pinned to the version ccl-edge runs on vps.
     image: caddy:2.11.2
     restart: unless-stopped
     command: ["caddy", "run", "--config", "/etc/caddy/config/Caddyfile", "--adapter", "caddyfile"]
@@ -13,6 +17,9 @@ services:
       - ./deploy/local-proxy:/etc/caddy/config:ro
     ports:
       - "127.0.0.1:${TRIALMATCH_PROXY_PORT:-8080}:80"
+    # compose.yaml's network, which api and web are on.
+    networks:
+      - edge
     depends_on:
       api:
         condition: service_healthy
@@ -22,6 +29,15 @@ services:
     memswap_limit: 128m
 
   api:
+    ports: !override
+      - "127.0.0.1:${TRIALMATCH_API_PORT:-8045}:8045"
     environment:
       # Links printed by the admin CLI open through the local proxy, not prod.
       APP_URL: http://localhost:8080
+      # Here the API's TCP peer is the proxy container (or, through the published port, the
+      # Docker bridge gateway), never vps: Docker's default address pools.
+      TRUSTED_PROXIES: '["127.0.0.0/8", "::1/128", "172.16.0.0/12", "192.168.0.0/16"]'
+
+  web:
+    ports: !override
+      - "127.0.0.1:${TRIALMATCH_WEB_PORT:-3045}:3045"

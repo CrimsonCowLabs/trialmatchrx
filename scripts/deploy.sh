@@ -1,33 +1,45 @@
 #!/usr/bin/env bash
 #
-# Build TrialMatch Rx's two images (api, web) for ccl-vps, push them to the box's registry,
-# and bring them up there. One command, run from the Mac, from anywhere in the repo:
+# Build TrialMatch Rx's two images (api, web) on ubuntu-macpro, push them to the macpro's
+# registry, and bring them up there. One command, run from the Mac, from anywhere in the repo:
 #
 #   ./scripts/deploy.sh
 #
 #   --help          this text
 #   --dry-run       say what would be built and where it would go, and stop
 #
-#   HOST=aaron@ccl-vps                       where to ssh
-#   REGISTRY=ccl-vps.tailc2e228.ts.net:5000  where to push, and where the box pulls
-#   REGISTRY_URL=http://127.0.0.1:5000       the registry's API, from the box
-#   REGISTRY_CONTAINER=registry              the registry's container on the box
-#   REGISTRY_LOCK=/app/registry/.gc.lock     flock held on the box while the registry is pruned
-#   STACK_DIR=/app/trialmatchrx              the stack on the box: .env, compose.yaml
-#   KEEP=3                                   tags the registry keeps, at least 2
-#   WAIT_TIMEOUT=150                         seconds `compose up --wait` may take
+#   HOST=aaron@ubuntu-macpro                       where to ssh
+#   REGISTRY=ubuntu-macpro.tailc2e228.ts.net:5000  where to push, and where the box pulls
+#   REGISTRY_URL=http://127.0.0.1:5001             the registry's API, from the box
+#   REGISTRY_CONTAINER=registry                    the registry's container on the box
+#   REGISTRY_LOCK=/srv/registry/.gc.lock           flock held on the box while the registry is pruned
+#   STACK_DIR=/srv/trialmatchrx                    the stack on the box: .env, compose.yaml
+#   BUILD_DOCKER_HOST=ssh://aaron@ubuntu-macpro    the Docker that builds and pushes the images
+#   KEEP=3                                         tags the registry keeps, at least 2
+#   WAIT_TIMEOUT=150                               seconds `compose up --wait` may take
 #
 # Both images are tagged <commit>-<UTC yyyymmddHHMMSS>. In order: refuse a dirty tree;
-# check the box's .env has the secrets the API needs; build both for linux/amd64 and push;
-# bring them up on the box and check /api/health says ok; prune; say what is running. A
-# failed deploy leaves the previous images running and .env naming them. The data is
-# scripts/load-data.sh's; README.md ("Deploying to ccl-vps") has the first-time steps.
+# check the box's .env has the secrets the API needs and a bind address the box has; build
+# both for linux/amd64 on BUILD_DOCKER_HOST and push; bring them up on the box and check
+# /api/health says ok; prune; say what is running. A failed deploy leaves the previous images
+# running and .env naming them. The data is scripts/load-data.sh's; README.md ("Deploying to
+# ubuntu-macpro") has the first-time steps.
+#
+# Until homelab-ops#10 is done, ccl-vps can still be deployed to for a rollback, once its
+# .env has TRIALMATCH_BIND=127.0.0.1, TRIALMATCH_API_PORT=8045 and TRIALMATCH_TRUSTED_PROXIES
+# (README.md, "Deploying to ccl-vps until the move is done"):
+#   HOST=aaron@ccl-vps REGISTRY=ccl-vps.tailc2e228.ts.net:5000 REGISTRY_URL=http://127.0.0.1:5000 \
+#   REGISTRY_LOCK=/app/registry/.gc.lock STACK_DIR=/app/trialmatchrx ./scripts/deploy.sh
 #
 # This is KeyIDPro's scripts/deploy.sh, cut down to this app: two images under one tag, no
 # migrate step, no --allow-dirty. The box is reached only through on_box(), which sends the
 # box_* functions down `ssh host 'bash -s'`, so the half that runs there lives in this file
 # and scripts/tests/test-deploy.sh runs it as shipped. load-data.sh sources this file for
 # on_box and the helpers it shares.
+#
+# The builds run on the macpro's Docker over ssh (DOCKER_HOST, for those commands only),
+# never Docker Desktop on the Mac: the macpro is linux/amd64, so nothing is emulated, and it
+# pushes to its own registry over the tailnet.
 #
 # New images are tried with TRIALMATCH_API_IMAGE / TRIALMATCH_WEB_IMAGE set in the shell,
 # which compose prefers to .env, and .env is changed only once they are up, healthy, and
@@ -37,21 +49,26 @@
 #
 # Old images go only after a deploy that worked: on the box, every image of ours but the
 # current and previous; in the registry, every tag but the newest KEEP by deploys.log. The
-# registry is shared with KeyIDPro, so its delete + garbage-collect runs under `flock -n` on
-# REGISTRY_LOCK, and a deploy that finds the lock held skips that prune. KeyIDPro's deploy
-# does not take the lock yet, so until it does the guard only stops two of these at once.
+# registry is shared with KeyIDPro and cipher-census-web, so its delete + garbage-collect runs
+# under `flock -n` on REGISTRY_LOCK, and a deploy that finds the lock held skips that prune.
+# The others' deploys do not take the lock yet, so until they do the guard only stops two of
+# these at once.
 #
 # `set -e` lives inside main() so that the tests and load-data.sh can source this file.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-: "${HOST:=aaron@ccl-vps}"
-: "${REGISTRY:=ccl-vps.tailc2e228.ts.net:5000}"
-: "${REGISTRY_URL:=http://127.0.0.1:5000}"
+: "${HOST:=aaron@ubuntu-macpro}"
+: "${REGISTRY:=ubuntu-macpro.tailc2e228.ts.net:5000}"
+# The registry's own API, as the box reaches it: the container's port on loopback, without
+# going out through Tailscale and back. On the macpro that is 5001; 5000 is the tailscale
+# serve port in front of it (homelab-ops docs/registry.md). On ccl-vps it was 5000.
+: "${REGISTRY_URL:=http://127.0.0.1:5001}"
 : "${REGISTRY_CONTAINER:=registry}"
-# Beside the registry's own compose.yaml, where either app's deploy can reach it.
-: "${REGISTRY_LOCK:=/app/registry/.gc.lock}"
-: "${STACK_DIR:=/app/trialmatchrx}"
+# Beside the registry's own compose.yaml, where every app's deploy can reach it.
+: "${REGISTRY_LOCK:=/srv/registry/.gc.lock}"
+: "${STACK_DIR:=/srv/trialmatchrx}"
+: "${BUILD_DOCKER_HOST:=ssh://aaron@ubuntu-macpro}"
 : "${KEEP:=3}"
 # Five of the healthchecks' 30-second intervals: start, the first check, room for retries.
 : "${WAIT_TIMEOUT:=150}"
@@ -94,6 +111,14 @@ box_env_value() { # name
   sed -n "s/^$1=//p" "$STACK_DIR/.env" | tail -1
 }
 
+# The address both ports are published on: TRIALMATCH_BIND, or compose.yaml's default, the
+# macpro's tailnet IP (keep the two in step). /api/health is asked there too.
+box_bind() {
+  local bind
+  bind="$(box_env_value TRIALMATCH_BIND)"
+  printf '%s\n' "${bind:-100.71.141.80}"
+}
+
 # The tag .env's images carry: what is running, and what a failed deploy goes back to.
 box_current_tag() {
   local image
@@ -101,10 +126,15 @@ box_current_tag() {
   [ -z "$image" ] || printf '%s\n' "${image##*:}"
 }
 
-# The stack directory is made here (mode 700, like /app/keyidpro); its .env never is, and
-# one anyone else on the box could read is refused rather than fixed behind the user's back.
+# The stack directory is made here, mode 700, where the user may (/srv on the macpro is root's,
+# so there it is made once with sudo: README.md). Its .env never is, and one anyone else on
+# the box could read is refused rather than fixed behind the user's back.
+#
+# The bind address is checked too. Every-address binds are refused, since the macpro's LAN
+# has no firewall, and so is an address the box does not have, which compose would only find
+# out by failing to start.
 box_preflight() {
-  local name missing='' mode
+  local name missing='' mode bind addresses
   mkdir -p "$STACK_DIR" && chmod 700 "$STACK_DIR" || die "could not make $STACK_DIR"
   if [ -f "$STACK_DIR/.env" ]; then
     # GNU stat on the box; BSD stat where the tests run.
@@ -116,8 +146,19 @@ Run: chmod 600 $STACK_DIR/.env. Nothing was built."
     [ -n "$(box_env_value "$name")" ] || missing="$missing $name"
   done
   [ -z "$missing" ] || die "$STACK_DIR/.env on the box has no value for:$missing
-Add them by hand (mode 600); README.md \"Deploying to ccl-vps\" says how. Nothing was built."
-  say "$STACK_DIR/.env has what the API needs"
+Add them by hand (mode 600); README.md \"Deploying to ubuntu-macpro\" says how. Nothing was built."
+  bind="$(box_bind)"
+  case "$bind" in
+    0.0.0.0 | '*' | :: | '[::]') die "TRIALMATCH_BIND in $STACK_DIR/.env is $bind: it has to be one address, never every address. Nothing was built." ;;
+  esac
+  # Read whole first rather than piped into grep -q, which under pipefail can fail a match
+  # when ip is cut off mid-write.
+  addresses="$(ip -o addr show 2>/dev/null || true)"
+  case "$addresses" in
+    *" $bind/"*) ;;
+    *) die "the box has no address $bind to publish on (TRIALMATCH_BIND in $STACK_DIR/.env, or compose.yaml's default; on ccl-vps it is 127.0.0.1). Nothing was built." ;;
+  esac
+  say "$STACK_DIR/.env has what the API needs; publishing on $bind"
 }
 
 # The repo's compose.yaml, as an argument because stdin is the script. Put beside the live
@@ -159,10 +200,11 @@ box_up() { # tag [service...]
 # Demo readiness, not just liveness: `ok: false` (replay mode with no recorded runs) is a
 # running API that can't serve the demo, which the container healthcheck lets through.
 box_health() {
-  local port body
+  local port body url
   port="$(box_env_value TRIALMATCH_API_PORT)"
-  body="$(curl -fsS --max-time 10 "http://127.0.0.1:${port:-8045}/api/health")" \
-    || { say "no answer from 127.0.0.1:${port:-8045}/api/health"; return 1; }
+  url="http://$(box_bind):${port:-3046}/api/health"
+  body="$(curl -fsS --max-time 10 "$url")" \
+    || { say "no answer from $url"; return 1; }
   say "/api/health: $body"
   case "$body" in *'"ok":true'*) return 0 ;; esac
   say "/api/health does not say ok: true"
@@ -305,7 +347,8 @@ box_prune_registry() { # tags-to-keep
   done
 
   # Safe while nothing pushes. box_prune holds REGISTRY_LOCK around this, which stops a second
-  # TrialMatch deploy pruning at once; KeyIDPro's deploy doesn't take it yet.
+  # TrialMatch deploy pruning at once; KeyIDPro's and cipher-census-web's deploys don't take
+  # it yet.
   local gc_out
   if ! gc_out="$(docker exec "$REGISTRY_CONTAINER" registry garbage-collect --delete-untagged \
       /etc/docker/registry/config.yml 2>&1)"; then
@@ -375,7 +418,7 @@ box_report() { # tag
   free -m || true
 }
 
-BOX_FUNCTIONS='say step die image_ref box_env_value box_current_tag box_preflight
+BOX_FUNCTIONS='say step die image_ref box_env_value box_bind box_current_tag box_preflight
   box_stage_compose box_set_tag box_compose box_up box_health box_abandon_release
   box_release box_tags_to_keep
   box_registry_repositories box_registry_tags box_registry_manifest box_prune_registry
@@ -403,8 +446,8 @@ main() {
   local dry_run=''
   while [ $# -gt 0 ]; do
     case "$1" in
-      # Lines 3-24 are the usage block.
-      -h | --help) sed -n '3,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; return 0 ;;
+      # Lines 3-32 are the usage block.
+      -h | --help) sed -n '3,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; return 0 ;;
       --dry-run) dry_run=yes ;;
       *) die "unknown option: $1 (see --help)" ;;
     esac
@@ -429,8 +472,8 @@ Commit or stash them first. Nothing was built."
 
   if [ -n "$dry_run" ]; then
     step "Dry run: nothing built, nothing sent"
-    say "would build  $api  (api/Dockerfile) for linux/amd64"
-    say "would build  $web  (web/Dockerfile) for linux/amd64"
+    say "would build  $api  (api/Dockerfile) for linux/amd64 on $BUILD_DOCKER_HOST"
+    say "would build  $web  (web/Dockerfile) for linux/amd64 on $BUILD_DOCKER_HOST"
     say "would push both to $REGISTRY"
     say "would run them on $HOST in $STACK_DIR (compose.yaml only), rolling back on failure"
     say "would keep the newest $KEEP tags in the registry"
@@ -442,11 +485,16 @@ Commit or stash them first. Nothing was built."
 
   # Provenance and SBOM off, so each tag is one plain manifest, not an index (see
   # box_prune_registry). Built from the repo root: .dockerignore keeps .env and *.db out.
-  step "Building $api for linux/amd64 and pushing it"
-  docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+  # DOCKER_HOST is set for these commands only, so the builds and pushes run on the macpro's
+  # Docker, and --builder default is that Docker's own builder, whichever builder this Mac
+  # has selected.
+  step "Building $api for linux/amd64 on $BUILD_DOCKER_HOST and pushing it"
+  DOCKER_HOST="$BUILD_DOCKER_HOST" docker buildx build --builder default \
+    --platform linux/amd64 --provenance=false --sbom=false \
     -f "$REPO_ROOT/api/Dockerfile" -t "$api" --push "$REPO_ROOT"
-  step "Building $web for linux/amd64 and pushing it"
-  docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+  step "Building $web for linux/amd64 on $BUILD_DOCKER_HOST and pushing it"
+  DOCKER_HOST="$BUILD_DOCKER_HOST" docker buildx build --builder default \
+    --platform linux/amd64 --provenance=false --sbom=false \
     -f "$REPO_ROOT/web/Dockerfile" --build-arg NEXT_PUBLIC_API_URL= -t "$web" --push "$REPO_ROOT"
 
   step "Copying compose.yaml to $HOST:$STACK_DIR"

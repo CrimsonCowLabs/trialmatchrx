@@ -4,7 +4,7 @@
 
 In prod, inside the API container (WORKDIR /app/api, no make):
 
-    ssh aaron@ccl-vps 'cd /app/trialmatchrx && docker compose -f compose.yaml exec -T api \\
+    ssh aaron@ubuntu-macpro 'cd /srv/trialmatchrx && docker compose -f compose.yaml exec -T api \\
         python -m scripts.reset_link someone@example.com'
 
 There's no email sending: send the printed link yourself. It works once, for 1 hour, and sets a

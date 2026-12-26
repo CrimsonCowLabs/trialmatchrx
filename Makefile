@@ -39,7 +39,7 @@ check-scripts:
 		printf '%s: %s\n' "$$t" "$$(printf '%s\n' "$$out" | tail -1)"; \
 	done
 
-# Build and ship the latest origin/main to ccl-vps, whatever branch is checked out here:
+# Build and ship the latest origin/main to ubuntu-macpro, whatever branch is checked out here:
 # scripts/deploy-main.sh checks it out in a temporary worktree and runs that commit's
 # scripts/deploy.sh. `make deploy ARGS=--dry-run` says what it would do, and stops.
 deploy:

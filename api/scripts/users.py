@@ -5,7 +5,7 @@ admin.
 
 In prod, inside the API container (WORKDIR /app/api, no make):
 
-    ssh aaron@ccl-vps 'cd /app/trialmatchrx && docker compose -f compose.yaml exec -T api \\
+    ssh aaron@ubuntu-macpro 'cd /srv/trialmatchrx && docker compose -f compose.yaml exec -T api \\
         python -m scripts.users'
 
 Oldest account first. Times are UTC. Read-only; always exits 0.

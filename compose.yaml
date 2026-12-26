@@ -1,10 +1,13 @@
 # TrialMatch Rx as one compose stack: the API (uvicorn, no --reload) and the web app (a
-# production Next build), shaped for ccl-vps.
+# production Next build), shaped for ubuntu-macpro (/srv/trialmatchrx; homelab-ops#10, and
+# /app/trialmatchrx on ccl-vps before that).
 #
-# Caddy on the box is host-networked and reaches each app on a loopback port, routing
-# `/api/*` to the API and everything else to the web app, so the page and its API share one
-# origin (no CORS, SSE behind the same auth as the page). Locally, compose.override.yaml adds
-# a small Caddy with that same split; `docker compose up --build` picks it up on its own.
+# ccl-edge's Caddy on vps (CrimsonCowLabs/ccl-edge, caddy/sites/tmrx.caddy) reaches each app
+# over the tailnet, on the macpro's tailnet IP, routing `/api/*` to the API and everything
+# else to the web app, so the page and its API share one origin (no CORS, SSE behind the
+# same session as the page). Locally, compose.override.yaml adds a small Caddy with that same
+# split and puts both ports back on 127.0.0.1; `docker compose up --build` picks it up on its
+# own.
 
 name: trialmatchrx
 
@@ -25,11 +28,14 @@ services:
       # can't point the container at a path that isn't in it.
       DATABASE_URL: sqlite:////data/app.db
       DEMO_FIXTURES_DIR: /app/data/fixtures/runs
-      # Caddy reaches the container through the loopback-published port, so the API's TCP peer
-      # is the Docker bridge gateway (or, locally, the proxy container), never 127.0.0.1. The
-      # sign-in throttle believes X-Forwarded-For only from these (app/auth/client_ip.py).
-      # Docker's default address pools; nothing outside the box can reach the port.
-      TRUSTED_PROXIES: '["127.0.0.0/8", "::1/128", "172.16.0.0/12", "192.168.0.0/16"]'
+      # The sign-in and request-access throttles believe X-Forwarded-For only from these
+      # (app/auth/client_ip.py). On the macpro the API's TCP peer is vps's tailnet IP: a
+      # connection that arrives over tailscale0 is DNAT'd to the container with its source
+      # kept. Nothing else is trusted, so no other tailnet device, and no container on the
+      # macpro, can pick the address it is counted as. TRIALMATCH_TRUSTED_PROXIES is only for
+      # ccl-vps's stack until the move is done, and the local proxy (compose.override.yaml),
+      # where the peer is a Docker bridge address.
+      TRUSTED_PROXIES: '${TRIALMATCH_TRUSTED_PROXIES:-["100.74.230.36/32"]}'
       # The public origin for the links the admin CLI prints (api/app/config.py app_url).
       APP_URL: https://tmrx.crimsoncowlabs.com
       # Each stored request-access submission is emailed here (SPEC.md "Admin").
@@ -41,11 +47,18 @@ services:
       WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-https://tmrx.crimsoncowlabs.com}
     volumes:
       - db:/data
-    # Loopback only. Docker on ccl-vps writes no iptables rules, so a port published on every
-    # address would be held back by ufw alone. 8045 / 3045 match `make dev`; 8000 and 5000
-    # are taken on the box.
+    # The macpro's tailnet IP only, never 0.0.0.0 or the LAN IP: the home LAN has no
+    # firewall. vps's Caddy reaches the API at 100.71.141.80:3046 and the web app at :3045
+    # over Tailscale (plain HTTP inside WireGuard; TLS ends at vps and at Cloudflare before
+    # it). Both ports are recorded in homelab-ops docs/ports.md, below the 3444+ range kept
+    # for tailscale serve: 3045 is the web port ccl-vps had, and 3046 replaces the API's 8045
+    # there, which is in that range. TRIALMATCH_BIND exists only so ccl-vps's stack
+    # (127.0.0.1, with TRIALMATCH_API_PORT=8045) can still be deployed until the move is
+    # done; scripts/deploy.sh refuses an every-address value and keeps the same default.
     ports:
-      - "127.0.0.1:${TRIALMATCH_API_PORT:-8045}:8045"
+      - "${TRIALMATCH_BIND:-100.71.141.80}:${TRIALMATCH_API_PORT:-3046}:8045"
+    networks:
+      - edge
     # Liveness, not demo readiness: any 200 passes, so `ok: false` (replay mode with no
     # recorded runs) is still a running API, and the health body says why.
     healthcheck:
@@ -58,9 +71,9 @@ services:
       timeout: 10s
       start_period: 20s
       retries: 3
-    # The box has 3.8 GB with postgres (1 GiB) and the KeyIDPro API (1 GiB) already on it.
-    # Swap is held to the same figure, so an overrun is an OOM kill of this container rather
-    # than a slide into swap that slows everything else on the box.
+    # Sized for ccl-vps (3.8 GB shared with postgres and the KeyIDPro API) and kept on the
+    # macpro. Swap is held to the same figure, so an overrun is an OOM kill of this container
+    # rather than a slide into swap that slows everything else on the box.
     mem_limit: 512m
     memswap_limit: 512m
 
@@ -75,7 +88,9 @@ services:
         NEXT_PUBLIC_API_URL: ""
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${TRIALMATCH_WEB_PORT:-3045}:3045"
+      - "${TRIALMATCH_BIND:-100.71.141.80}:${TRIALMATCH_WEB_PORT:-3045}:3045"
+    networks:
+      - edge
     healthcheck:
       test:
         - CMD
@@ -89,7 +104,16 @@ services:
     mem_limit: 256m
     memswap_limit: 256m
 
+networks:
+  # One ordinary (non-internal) bridge, so the published ports are forwarded and the API can
+  # reach Anthropic, Resend and ClinicalTrials.gov. Named like calendar-app's and
+  # cipher-census-web's on the macpro.
+  edge: {}
+
 volumes:
-  # SQLite (trials cache, cohort, runs, eval). Survives `docker compose down`; only
-  # `down -v` removes it.
+  # SQLite (trials cache, cohort, runs, eval, accounts). Survives `docker compose down`;
+  # only `down -v` removes it. Named outright, so homelab-ops' nightly backup
+  # (trialmatchrx-backup.sh on the macpro) and the cutover find it by this name, which is the
+  # one compose gave it on ccl-vps.
   db:
+    name: trialmatchrx_db
