@@ -8,7 +8,7 @@
 
 In prod, inside the API container (WORKDIR /app/api, no make):
 
-    ssh aaron@ccl-vps 'cd /app/trialmatchrx && docker compose -f compose.yaml exec -T api \\
+    ssh aaron@ubuntu-macpro 'cd /srv/trialmatchrx && docker compose -f compose.yaml exec -T api \\
         python -m scripts.guide_pin als RUN_ID'
 
 A pin needs a run of the step's kind that finished `done`; `--trial` on a match step must be

@@ -5,7 +5,7 @@ so a run's `created_by` still resolves.
 
 In prod, inside the API container (WORKDIR /app/api, no make):
 
-    ssh aaron@ccl-vps 'cd /app/trialmatchrx && docker compose -f compose.yaml exec -T api \\
+    ssh aaron@ubuntu-macpro 'cd /srv/trialmatchrx && docker compose -f compose.yaml exec -T api \\
         python -m scripts.disable_user EMAIL'
 
 The email is matched normalized (trimmed, lowercased). An unknown email changes nothing and
