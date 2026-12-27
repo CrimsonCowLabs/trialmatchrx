@@ -292,14 +292,20 @@ out="$(deploy)"
 assert_status "$?" 0 'exits 0'
 assert_contains "$(calls curl)" 'http://100.71.141.80:18045/api/health' 'asks on 18045'
 
-section "ccl-vps's settings (loopback bind, 8045) still deploy, for a rollback until the move is done"
+section 'a TRIALMATCH_BIND the box has is where it publishes and asks /api/health'
 
 fresh_box "$OLD"
-printf 'TRIALMATCH_BIND=127.0.0.1\nTRIALMATCH_API_PORT=8045\n' >> "$WORK/stack/.env"
-out="$(deploy FAKE_ADDRESSES='127.0.0.1 178.128.12.183')"
+printf 'TRIALMATCH_BIND=127.0.0.1\n' >> "$WORK/stack/.env"
+out="$(deploy FAKE_ADDRESSES='127.0.0.1 203.0.113.10')"
 assert_status "$?" 0 'exits 0'
 assert_contains "$out" 'publishing on 127.0.0.1' 'says where it publishes'
-assert_contains "$(calls curl)" 'http://127.0.0.1:8045/api/health' 'asks /api/health on loopback, as on ccl-vps'
+assert_contains "$(calls curl)" 'http://127.0.0.1:3046/api/health' 'asks /api/health there, on the default port'
+
+section "the throttles trust only vps's tailnet IP, and no .env can widen that"
+
+out="$(grep -E '^ *TRUSTED_PROXIES:' "$REPO_ROOT/compose.yaml")"
+assert_contains "$out" "TRUSTED_PROXIES: '[\"100.74.230.36/32\"]'" "compose.yaml states vps's tailnet IP outright"
+assert_missing "$(cat "$REPO_ROOT/compose.yaml")" 'TRIALMATCH_TRUSTED_PROXIES' 'with no variable in front of it'
 
 # --- the bind address -------------------------------------------------------
 
@@ -317,7 +323,7 @@ done
 section 'a bind address the box does not have is refused before anything is built'
 
 fresh_box "$OLD"
-out="$(deploy FAKE_ADDRESSES='127.0.0.1 178.128.12.183')"
+out="$(deploy FAKE_ADDRESSES='127.0.0.1 203.0.113.10')"
 assert_status "$?" 1 "compose.yaml's default on a box without the macpro's tailnet IP exits 1"
 assert_contains "$out" 'the box has no address 100.71.141.80' 'names the address'
 assert_missing "$(calls docker)" 'buildx' 'nothing was built'
