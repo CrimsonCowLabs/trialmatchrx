@@ -25,12 +25,6 @@
 # running and .env naming them. The data is scripts/load-data.sh's; README.md ("Deploying to
 # ubuntu-macpro") has the first-time steps.
 #
-# Until homelab-ops#10 is done, ccl-vps can still be deployed to for a rollback, once its
-# .env has TRIALMATCH_BIND=127.0.0.1, TRIALMATCH_API_PORT=8045 and TRIALMATCH_TRUSTED_PROXIES
-# (README.md, "Deploying to ccl-vps until the move is done"):
-#   HOST=aaron@ccl-vps REGISTRY=ccl-vps.tailc2e228.ts.net:5000 REGISTRY_URL=http://127.0.0.1:5000 \
-#   REGISTRY_LOCK=/app/registry/.gc.lock STACK_DIR=/app/trialmatchrx ./scripts/deploy.sh
-#
 # This is KeyIDPro's scripts/deploy.sh, cut down to this app: two images under one tag, no
 # migrate step, no --allow-dirty. The box is reached only through on_box(), which sends the
 # box_* functions down `ssh host 'bash -s'`, so the half that runs there lives in this file
@@ -62,7 +56,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${REGISTRY:=ubuntu-macpro.tailc2e228.ts.net:5000}"
 # The registry's own API, as the box reaches it: the container's port on loopback, without
 # going out through Tailscale and back. On the macpro that is 5001; 5000 is the tailscale
-# serve port in front of it (homelab-ops docs/registry.md). On ccl-vps it was 5000.
+# serve port in front of it (homelab-ops docs/registry.md).
 : "${REGISTRY_URL:=http://127.0.0.1:5001}"
 : "${REGISTRY_CONTAINER:=registry}"
 # Beside the registry's own compose.yaml, where every app's deploy can reach it.
@@ -156,7 +150,7 @@ Add them by hand (mode 600); README.md \"Deploying to ubuntu-macpro\" says how. 
   addresses="$(ip -o addr show 2>/dev/null || true)"
   case "$addresses" in
     *" $bind/"*) ;;
-    *) die "the box has no address $bind to publish on (TRIALMATCH_BIND in $STACK_DIR/.env, or compose.yaml's default; on ccl-vps it is 127.0.0.1). Nothing was built." ;;
+    *) die "the box has no address $bind to publish on (TRIALMATCH_BIND in $STACK_DIR/.env, or compose.yaml's default). Nothing was built." ;;
   esac
   say "$STACK_DIR/.env has what the API needs; publishing on $bind"
 }

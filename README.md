@@ -24,7 +24,7 @@ Needs only Docker (no host Python or Node). `cp .env.example .env` and set `ANTH
 
 On the macpro only `compose.yaml` runs (`docker compose -f compose.yaml`, from `scripts/deploy.sh`); ccl-edge's Caddy on vps does the routing.
 
-**Where prod routing lives.** Not in this repo. Since homelab-ops#10 it is ccl-edge (`CrimsonCowLabs/ccl-edge`), the Caddy on vps that is the public entry point for every product: TrialMatch Rx is its `caddy/sites/tmrx.caddy`. `https://tmrx.crimsoncowlabs.com` (Cloudflare-proxied) reaches vps, which proxies `/api/*` to the API on `100.71.141.80:3046` and everything else to the web app on `100.71.141.80:3045`, the macpro's tailnet IP, so changing a port here means changing it there too (and in homelab-ops `docs/ports.md`). There is no basic_auth at the edge: since 2026-11-16 the API's own sign-in is the gatekeeper (SPEC.md, "Marketing and accounts", Enforcement). It goes out with that repo's `./deploy.sh`. Before the move, the Caddy on ccl-vps routed it from the KeyIDPro repo's `deploy/caddy/sites/tmrx.crimsoncowlabs.com.caddy`, to the same two services on ccl-vps's loopback (`127.0.0.1:8045`, `127.0.0.1:3045`).
+**Where prod routing lives.** Not in this repo. Since homelab-ops#10 it is ccl-edge (`CrimsonCowLabs/ccl-edge`), the Caddy on vps that is the public entry point for every product: TrialMatch Rx is its `caddy/sites/tmrx.caddy`. `https://tmrx.crimsoncowlabs.com` (Cloudflare-proxied) reaches vps, which proxies `/api/*` to the API on `100.71.141.80:3046` and everything else to the web app on `100.71.141.80:3045`, the macpro's tailnet IP, so changing a port here means changing it there too (and in homelab-ops `docs/ports.md`). There is no basic_auth at the edge: since 2026-11-16 the API's own sign-in is the gatekeeper (SPEC.md, "Marketing and accounts", Enforcement). It goes out with that repo's `./deploy.sh`. Before the move, the Caddy on ccl-vps (since retired, homelab-ops#13) routed it from the KeyIDPro repo's `deploy/caddy/sites/tmrx.crimsoncowlabs.com.caddy`, to the same two services on that box's loopback (`127.0.0.1:8045`, `127.0.0.1:3045`).
 
 ## Deploying to ubuntu-macpro
 
@@ -52,25 +52,6 @@ First time:
    ```
 
 Later deploys are step 2 alone, or `make deploy`, which deploys the latest `origin/main` whatever branch you have checked out (it fetches main into a temporary worktree and runs that commit's `scripts/deploy.sh`, so uncommitted work here never ships; `make deploy ARGS=--dry-run` first). Each successful one is a line in `/srv/trialmatchrx/deploys.log`; the registry keeps the newest 3 tags. The registry is shared with KeyIDPro and cipher-census-web, so the delete + garbage-collect that prunes it runs under `flock -n /srv/registry/.gc.lock`; a deploy that finds the lock held skips the prune and says so. Their deploys don't take that lock yet, so until they do, don't run them at the same time as this one.
-
-### Deploying to ccl-vps until the move is done
-
-Until homelab-ops#10 is closed, the ccl-vps stack can still be deployed, for a rollback. Its `.env` (`/app/trialmatchrx/.env`, mode 600) needs three lines first, so `compose.yaml` publishes where ccl-vps's Caddy looks and the throttles trust its Docker bridge peer:
-
-```
-TRIALMATCH_BIND=127.0.0.1
-TRIALMATCH_API_PORT=8045
-TRIALMATCH_TRUSTED_PROXIES=["127.0.0.0/8", "::1/128", "172.16.0.0/12", "192.168.0.0/16"]
-```
-
-Then:
-
-```bash
-HOST=aaron@ccl-vps REGISTRY=ccl-vps.tailc2e228.ts.net:5000 REGISTRY_URL=http://127.0.0.1:5000 \
-  REGISTRY_LOCK=/app/registry/.gc.lock STACK_DIR=/app/trialmatchrx ./scripts/deploy.sh
-```
-
-It still builds on the macpro; the macpro pushes to ccl-vps's registry over the tailnet.
 
 ### Pinning the first-time guide's runs
 
